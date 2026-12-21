@@ -21,3 +21,9 @@ OAuth/MCP terá autorização delegada distinta, escopo mínimo revogável e sem
 - tests/domain/pem-ia-auth-sdk.test.ts: SDK instalado verifica JWT RSA local com JWKS/HTTP Auth sintéticos, nenhum segredo fixo nem rede. Isso não valida Auth real.
 - Referências oficiais revistas em 21/12/2026: https://supabase.com/changelog.md ; https://supabase.com/docs/reference/javascript/auth-getuser ; https://supabase.com/docs/reference/javascript/auth-getclaims ; https://supabase.com/docs/guides/auth/jwts ; https://supabase.com/docs/guides/database/postgres/row-level-security .
 - Na homologação, usar apenas projeto/stack isolado do Condomínios. Nenhuma migração ou deploy sem autorização específica do Alê e gates do AGENTS.
+
+## Pré-homologação — metadados não equivalem a autorização
+
+O coletor `scripts/inventario-homologacao-condominios.sql` é uma consulta read-only de catálogo. O operador primeiro confirma no plano de controle que o projeto observado é o dedicado dos condomínios e está ACTIVE_HEALTHY; então executa somente o inventário. Sem linhas de domínio ou definições de funções. Separadamente, `avaliarPreflight(projetoEsperado, {...inventario, projetoObservado, status})` bloqueia projeto errado/inativo, inventário inválido, ausência de tabela referenciada, RLS/policies ausentes e RPC ausente. Sinaliza revisão de grants anon, sobrecargas e SECURITY DEFINER. Nunca retorna “produção pronta”: mesmo sem bloqueios, permanece revisão obrigatória. A prova de isolamento real exige testes de sessão, papéis e RLS com dados sintéticos autorizados.
+
+Testes: `npm run verify`. Validação opcional do SQL em PostgreSQL WASM local, sem banco remoto, em checkout Node 24: `npm install --no-save --package-lock=false @electric-sql/pglite@0.6.3` e `node scripts/test-inventario-homologacao.mjs`. Não incorporar PGlite ao bundle; fixture não é o schema real.
