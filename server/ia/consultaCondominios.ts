@@ -15,7 +15,7 @@ type AuthDeps = {
   agora?:()=>number;
 };
 type Resultado = "consultado"|"invalido"|"limite"|"indisponivel";
-type Acao = "listar_condominios"|"listar_unidades";
+type Acao = "listar_condominios"|"listar_unidades"|"listar_ocorrencias";
 type Auditoria<A extends Acao> = {usuario:string;acao:A;resultado:Resultado;quantidade:number};
 type ConsultaBaseDeps<A extends Acao> = {
   verificar(token:string):Promise<unknown>;
@@ -31,6 +31,12 @@ type ConsultaDeps = ConsultaBaseDeps<"listar_condominios"> & {
 type ConsultaUnidadesDeps = ConsultaBaseDeps<"listar_unidades"> & {
   // Seletor de recurso, nunca autorização. Rechecar sessão, empresa/condomínio
   // e permissão efetiva por unidade na mesma operação autoritativa.
+  consultar(ctx:Contexto,condominio:string,limite:number):Promise<unknown>;
+};
+type ConsultaOcorrenciasDeps = ConsultaBaseDeps<"listar_ocorrencias"> & {
+  // A ocorrência pode ser geral ou vinculada a uma unidade. O banco deve
+  // revalidar a sessão, o condomínio e, quando houver unidade, a autorização
+  // individual no mesmo snapshot. Nenhum texto livre sai dessa porta.
   consultar(ctx:Contexto,condominio:string,limite:number):Promise<unknown>;
 };
 const uuid=(v:unknown):v is string=>typeof v==="string"&&v.length===36&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -206,5 +212,52 @@ export function criarConsultaUnidades(deps:ConsultaUnidadesDeps){
   executar:async(ctx,pedido)=>projetarUnidades(await deps.consultar(ctx,pedido.condominio,pedido.limite),ctx,pedido),
   // Não retornar identificação livre, bloco, nomes ou dados dos residentes.
   resposta:unidades=>({unidades})
+ });
+}
+
+const PRIORIDADES=["baixa","normal","alta","urgente"] as const;
+type Prioridade=typeof PRIORIDADES[number];
+const prioridade=(v:unknown):v is Prioridade=>typeof v==="string"&&PRIORIDADES.some(p=>p===v);
+const estadoTecnico=(v:unknown):v is string=>
+ typeof v==="string"&&v.length>=1&&v.length<=32&&/^[a-z0-9_-]+$/.test(v);
+type PedidoOcorrencias=PedidoBase & {condominio:string};
+type OcorrenciaMinima={id:string;status:string;prioridade:Prioridade;unidade_id:string|null};
+function projetarOcorrencias(rows:unknown,ctx:Contexto,pedido:PedidoOcorrencias):OcorrenciaMinima[]|null{
+ if(!Array.isArray(rows)||rows.length>pedido.limite)return null;
+ const seen=new Set<string>(), ocorrencias:OcorrenciaMinima[]=[];
+ let escopo:Pick<Vinculo,"empresa"|"papel">|undefined;
+ for(const row of rows){
+  if(!exact(row,["vinculo","condominioAtivo","autorizacaoUnidade","recurso"])||row.condominioAtivo!==true)return null;
+  const v=row.vinculo,a=row.autorizacaoUnidade,r=row.recurso;
+  if(!vinculoValido(v,ctx)||v.condominio!==pedido.condominio||
+     !exact(r,["id","empresa","condominio","unidade","status","prioridade","ativo"])||
+     !uuid(r.id)||r.empresa!==v.empresa||r.condominio!==v.condominio||r.ativo!==true||
+     !estadoTecnico(r.status)||!prioridade(r.prioridade)||seen.has(r.id.toLowerCase()))return null;
+  if(r.unidade===null){
+   if(a!==null)return null;
+  }else{
+   if(!uuid(r.unidade)||!exact(a,["usuario","empresa","condominio","unidade","ativo","podeConsultar"])||
+      a.usuario!==ctx.usuario||a.empresa!==v.empresa||a.condominio!==v.condominio||
+      a.unidade!==r.unidade||a.ativo!==true||a.podeConsultar!==true)return null;
+  }
+  if(escopo&&(escopo.empresa!==v.empresa||escopo.papel!==v.papel))return null;
+  escopo={empresa:v.empresa,papel:v.papel};
+  seen.add(r.id.toLowerCase());
+  ocorrencias.push({id:r.id,status:r.status,prioridade:r.prioridade,unidade_id:r.unidade});
+ }
+ return ocorrencias;
+}
+export function criarConsultaOcorrencias(deps:ConsultaOcorrenciasDeps){
+ return criarFronteira<"listar_ocorrencias",PedidoOcorrencias,OcorrenciaMinima>(deps,{
+  acao:"listar_ocorrencias",
+  validar(b){
+   if(!record(b)||b.acao!=="listar_ocorrencias"||!Object.hasOwn(b,"acao")||
+      !Object.hasOwn(b,"condominio_id")||!uuid(b.condominio_id)||
+      Object.keys(b).some(k=>k!=="acao"&&k!=="condominio_id"&&k!=="limite"))return null;
+   const limite=lerLimite(b);
+   return limite===null?null:{limite,condominio:b.condominio_id.toLowerCase()};
+  },
+  executar:async(ctx,pedido)=>projetarOcorrencias(await deps.consultar(ctx,pedido.condominio,pedido.limite),ctx,pedido),
+  resposta:ocorrencias=>({ocorrencias})
  });
 }
