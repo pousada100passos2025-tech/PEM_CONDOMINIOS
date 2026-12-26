@@ -16,6 +16,8 @@ Código não importado por src, sem rota pública ou Edge Function; não se pode
 OAuth/MCP terá autorização delegada distinta, escopo mínimo revogável e sem aprovação humana; nenhuma credencial GitHub, Supabase admin ou service_role ao usuário. Propostas devem ser imutáveis, ligadas ao ator/empresa/condomínio/unidade quando aplicável, idempotentes e aprovadas fora do modelo, com verificação atômica. Financeiro apenas consulta explicitamente autorizada; sem pagamento, alterações financeiras ou acesso físico. Consulte o grill-me antes de ampliar papéis.
 
 ## Testes e manutenção
+
+A consulta candidata `listar_reservas_pendentes` reaproveita a fronteira HTTP de leitura. O cadastro atual usa `pendente` como estado inicial. A porta autoritativa valida sessão, empresa, condomínio e permissão de unidade quando houver vínculo. O servidor exige intervalo ISO UTC válido e retorna somente ID, início e fim. A fixture usa as permissões sintéticas de ocorrências e aplica RLS à tabela de reservas com grants de coluna. O adaptador real deve normalizar timestamps e testar as políticas efetivas antes de conectar a ação ao assistente.
 - npm run verify roda Vitest e build existente.
 - tests/domain/pem-ia-consulta.test.ts: escopo, sessão, erros, payload, rate/auditoria. tests/fixtures/pem-ia-condominios.ts é apenas modelo normalizado em memória.
 - tests/domain/pem-ia-auth-sdk.test.ts: SDK instalado verifica JWT RSA local com JWKS/HTTP Auth sintéticos, nenhum segredo fixo nem rede. Isso não valida Auth real.
