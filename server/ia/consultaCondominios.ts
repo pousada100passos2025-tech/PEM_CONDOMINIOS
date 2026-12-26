@@ -15,7 +15,7 @@ type AuthDeps = {
   agora?:()=>number;
 };
 type Resultado = "consultado"|"invalido"|"limite"|"indisponivel";
-type Acao = "listar_condominios"|"listar_unidades"|"listar_ocorrencias";
+type Acao = "listar_condominios"|"listar_unidades"|"listar_ocorrencias"|"listar_reservas_pendentes";
 type Auditoria<A extends Acao> = {usuario:string;acao:A;resultado:Resultado;quantidade:number};
 type ConsultaBaseDeps<A extends Acao> = {
   verificar(token:string):Promise<unknown>;
@@ -33,8 +33,8 @@ type ConsultaUnidadesDeps = ConsultaBaseDeps<"listar_unidades"> & {
   // e permissão efetiva por unidade na mesma operação autoritativa.
   consultar(ctx:Contexto,condominio:string,limite:number):Promise<unknown>;
 };
-type ConsultaOcorrenciasDeps = ConsultaBaseDeps<"listar_ocorrencias"> & {
-  // A ocorrência pode ser geral ou vinculada a uma unidade. O banco deve
+type ConsultaComUnidadeOpcionalDeps<A extends Acao> = ConsultaBaseDeps<A> & {
+  // O recurso pode ser geral ou vinculado a uma unidade. O banco deve
   // revalidar a sessão, o condomínio e, quando houver unidade, a autorização
   // individual no mesmo snapshot. Nenhum texto livre sai dessa porta.
   consultar(ctx:Contexto,condominio:string,limite:number):Promise<unknown>;
@@ -222,6 +222,12 @@ const estadoTecnico=(v:unknown):v is string=>
  typeof v==="string"&&v.length>=1&&v.length<=32&&/^[a-z0-9_-]+$/.test(v);
 type PedidoOcorrencias=PedidoBase & {condominio:string};
 type OcorrenciaMinima={id:string;status:string;prioridade:Prioridade;unidade_id:string|null};
+function unidadeOpcionalAutorizada(a:unknown,unidade:unknown,v:Vinculo,ctx:Contexto):boolean{
+ if(unidade===null)return a===null;
+ return uuid(unidade)&&exact(a,["usuario","empresa","condominio","unidade","ativo","podeConsultar"])&&
+  a.usuario===ctx.usuario&&a.empresa===v.empresa&&a.condominio===v.condominio&&
+  a.unidade===unidade&&a.ativo===true&&a.podeConsultar===true;
+}
 function projetarOcorrencias(rows:unknown,ctx:Contexto,pedido:PedidoOcorrencias):OcorrenciaMinima[]|null{
  if(!Array.isArray(rows)||rows.length>pedido.limite)return null;
  const seen=new Set<string>(), ocorrencias:OcorrenciaMinima[]=[];
@@ -233,13 +239,7 @@ function projetarOcorrencias(rows:unknown,ctx:Contexto,pedido:PedidoOcorrencias)
      !exact(r,["id","empresa","condominio","unidade","status","prioridade","ativo"])||
      !uuid(r.id)||r.empresa!==v.empresa||r.condominio!==v.condominio||r.ativo!==true||
      !estadoTecnico(r.status)||!prioridade(r.prioridade)||seen.has(r.id.toLowerCase()))return null;
-  if(r.unidade===null){
-   if(a!==null)return null;
-  }else{
-   if(!uuid(r.unidade)||!exact(a,["usuario","empresa","condominio","unidade","ativo","podeConsultar"])||
-      a.usuario!==ctx.usuario||a.empresa!==v.empresa||a.condominio!==v.condominio||
-      a.unidade!==r.unidade||a.ativo!==true||a.podeConsultar!==true)return null;
-  }
+  if((r.unidade!==null&&!uuid(r.unidade))||!unidadeOpcionalAutorizada(a,r.unidade,v,ctx))return null;
   if(escopo&&(escopo.empresa!==v.empresa||escopo.papel!==v.papel))return null;
   escopo={empresa:v.empresa,papel:v.papel};
   seen.add(r.id.toLowerCase());
@@ -247,7 +247,7 @@ function projetarOcorrencias(rows:unknown,ctx:Contexto,pedido:PedidoOcorrencias)
  }
  return ocorrencias;
 }
-export function criarConsultaOcorrencias(deps:ConsultaOcorrenciasDeps){
+export function criarConsultaOcorrencias(deps:ConsultaComUnidadeOpcionalDeps<"listar_ocorrencias">){
  return criarFronteira<"listar_ocorrencias",PedidoOcorrencias,OcorrenciaMinima>(deps,{
   acao:"listar_ocorrencias",
   validar(b){
@@ -259,5 +259,48 @@ export function criarConsultaOcorrencias(deps:ConsultaOcorrenciasDeps){
   },
   executar:async(ctx,pedido)=>projetarOcorrencias(await deps.consultar(ctx,pedido.condominio,pedido.limite),ctx,pedido),
   resposta:ocorrencias=>({ocorrencias})
+ });
+}
+
+type ReservaMinima={id:string;inicio_em:string;fim_em:string};
+function instanteUtc(v:unknown):v is string{
+ if(typeof v!=="string"||v.length!==24||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v))return false;
+ const ms=Date.parse(v);
+ return Number.isFinite(ms)&&new Date(ms).toISOString()===v;
+}
+function projetarReservasPendentes(rows:unknown,ctx:Contexto,pedido:PedidoUnidades):ReservaMinima[]|null{
+ if(!Array.isArray(rows)||rows.length>pedido.limite)return null;
+ const reservas:ReservaMinima[]=[], vistos=new Set<string>();
+ let escopo:Pick<Vinculo,"empresa"|"papel">|undefined;
+ for(const row of rows){
+  if(!exact(row,["vinculo","condominioAtivo","autorizacaoUnidade","recurso"])||row.condominioAtivo!==true)return null;
+  const v=row.vinculo,r=row.recurso;
+  if(!vinculoValido(v,ctx)||v.condominio!==pedido.condominio||
+     !exact(r,["id","empresa","condominio","unidade","status","inicio_em","fim_em"])||
+     !uuid(r.id)||r.empresa!==v.empresa||r.condominio!==v.condominio||r.status!=="pendente"||
+     !unidadeOpcionalAutorizada(row.autorizacaoUnidade,r.unidade,v,ctx)||
+     !instanteUtc(r.inicio_em)||!instanteUtc(r.fim_em)||r.inicio_em>=r.fim_em)return null;
+  if(escopo&&(escopo.empresa!==v.empresa||escopo.papel!==v.papel))return null;
+  escopo={empresa:v.empresa,papel:v.papel};
+  const id=r.id.toLowerCase();
+  if(vistos.has(id))return null;
+  vistos.add(id);
+  reservas.push({id,inicio_em:r.inicio_em,fim_em:r.fim_em});
+ }
+ return reservas;
+}
+export function criarConsultaReservasPendentes(deps:ConsultaComUnidadeOpcionalDeps<"listar_reservas_pendentes">){
+ const acao="listar_reservas_pendentes";
+ return criarFronteira<typeof acao,PedidoUnidades,ReservaMinima>(deps,{
+  acao,
+  validar(b){
+   if(!record(b)||b.acao!==acao||!Object.hasOwn(b,"acao")||
+      !Object.hasOwn(b,"condominio_id")||!uuid(b.condominio_id)||
+      Object.keys(b).some(k=>k!=="acao"&&k!=="condominio_id"&&k!=="limite"))return null;
+   const limite=lerLimite(b);
+   return limite===null?null:{limite,condominio:b.condominio_id.toLowerCase()};
+  },
+  executar:async(ctx,pedido)=>projetarReservasPendentes(await deps.consultar(ctx,pedido.condominio,pedido.limite),ctx,pedido),
+  resposta:reservas=>({reservas})
  });
 }

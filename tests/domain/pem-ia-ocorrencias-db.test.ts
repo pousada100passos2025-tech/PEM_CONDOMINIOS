@@ -1,7 +1,7 @@
 import {beforeAll,afterAll,it,expect} from "vitest";
 import {PGlite,type Transaction} from "@electric-sql/pglite";
 import {readFileSync} from "node:fs";
-import {criarConsultaOcorrencias,criarVerificadorSessaoCondo} from "../../server/ia/consultaCondominios";
+import {criarConsultaOcorrencias,criarConsultaReservasPendentes,criarVerificadorSessaoCondo} from "../../server/ia/consultaCondominios";
 import {A,B,C,EA,EB,sindico,administradora,funcionario,morador,outro,sessao,issuer,token,agora,authFixture,id} from "../fixtures/pem-ia-condominios";
 
 const db=new PGlite();
@@ -103,4 +103,46 @@ it("vínculos e autorizações duplicados falham fechados",async()=>{
  await sql("insert into condo_ocorr_fixture.autorizacoes_unidade values($1,$2,$3,$4,true,false)",[sindico,EA,A,U1]);
  try{expect(await (await handle(sindico)(req())).json()).toEqual({ocorrencias:[{id:O1,status:"aberto",prioridade:"normal",unidade_id:null}]});}
  finally{await sql("delete from condo_ocorr_fixture.autorizacoes_unidade where usuario=$1 and unidade=$2 and pode_consultar=false",[sindico,U1]);}
+});
+
+it("reservas: HTTP e RLS separam empresas e unidades, inclusive sem filtro explícito",async()=>{
+ await db.exec(readFileSync(new URL("../fixtures/pem-ia-reservas-schema.sql",import.meta.url),"utf8"));
+ const inicio="2027-01-02T18:00:00.000Z", fim="2027-01-02T19:00:00.000Z";
+ for(const [reserva,empresa,condominio,unidade,status] of [
+  [id(301),EA,A,U1,"pendente"],[id(302),EA,A,U2,"pendente"],
+  [id(303),EB,C,U3,"pendente"],[id(304),EA,A,null,"confirmada"],[id(305),EA,B,null,"pendente"]
+ ]){
+  await sql("insert into condo_ocorr_fixture.reservas values($1,$2,$3,$4,$5,$6,$7,'fixture privada')",
+   [reserva,empresa,condominio,unidade,status,inicio,fim]);
+ }
+ const handler=criarConsultaReservasPendentes({
+  verificar:verificar(sindico),limitar:async()=>true,auditar:async()=>true,
+  consultar:(ctx,condominio,limite)=>asExecutor(ctx,async tx=>{
+   const r=await tx.query<{linha:unknown}>(`
+    select condo_ocorr_fixture.prova_ocorrencia(empresa,condominio,unidade)
+     || jsonb_build_object('recurso',jsonb_build_object(
+      'id',id,'empresa',empresa,'condominio',condominio,'unidade',unidade,
+      'status',status,'inicio_em',inicio_em,'fim_em',fim_em)) as linha
+    from condo_ocorr_fixture.reservas where condominio=$1 order by id limit $2`,[condominio,limite]);
+   return r.rows.map(row=>row.linha);
+  })
+ });
+ const pedir=(condominio_id:string)=>handler(new Request("https://fixture.example/reservas",{
+  method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+token},
+  body:JSON.stringify({acao:"listar_reservas_pendentes",condominio_id})
+ }));
+ expect(await (await pedir(A)).json()).toEqual({reservas:[{id:id(301),inicio_em:inicio,fim_em:fim}]});
+ for(const condominio of [B,C])expect(await (await pedir(condominio)).json()).toEqual({reservas:[]});
+ const ctx={usuario:sindico,sessao};
+ const rows=await asExecutor(ctx,tx=>tx.query("select id from condo_ocorr_fixture.reservas"));
+ expect(rows.rows).toEqual([{id:id(301)}]);
+ for(const statement of [
+  "select observacoes_privadas from condo_ocorr_fixture.reservas",
+  "update condo_ocorr_fixture.reservas set status='confirmada'"
+ ]){
+  await expect(asExecutor(ctx,tx=>tx.query(statement))).rejects.toMatchObject({code:"42501"});
+ }
+ await sql("update condo_ocorr_fixture.autorizacoes_unidade set ativo=false where usuario=$1 and unidade=$2",[sindico,U1]);
+ try{expect(await (await pedir(A)).json()).toEqual({reservas:[]});}
+ finally{await sql("update condo_ocorr_fixture.autorizacoes_unidade set ativo=true where usuario=$1 and unidade=$2",[sindico,U1]);}
 });
