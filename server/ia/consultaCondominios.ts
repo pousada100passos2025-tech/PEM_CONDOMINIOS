@@ -15,7 +15,7 @@ type AuthDeps = {
   agora?:()=>number;
 };
 type Resultado = "consultado"|"invalido"|"limite"|"indisponivel";
-type Acao = "listar_condominios"|"listar_unidades"|"listar_ocorrencias"|"listar_reservas_pendentes";
+type Acao = "listar_condominios"|"listar_unidades"|"listar_ocorrencias"|"listar_reservas_pendentes"|"listar_documentos";
 type Auditoria<A extends Acao> = {usuario:string;acao:A;resultado:Resultado;quantidade:number};
 type ConsultaBaseDeps<A extends Acao> = {
   verificar(token:string):Promise<unknown>;
@@ -302,5 +302,52 @@ export function criarConsultaReservasPendentes(deps:ConsultaComUnidadeOpcionalDe
   },
   executar:async(ctx,pedido)=>projetarReservasPendentes(await deps.consultar(ctx,pedido.condominio,pedido.limite),ctx,pedido),
   resposta:reservas=>({reservas})
+ });
+}
+
+// Candidato de documentos: escopo geral comprovado, autorização específica
+// e projeção só de UUID. Não inferir permissão da ausência de unidade na UI.
+type DocumentoMinimo={id:string};
+function projetarDocumentos(rows:unknown,ctx:Contexto,pedido:PedidoUnidades):DocumentoMinimo[]|null{
+ if(!Array.isArray(rows)||rows.length>pedido.limite)return null;
+ const documentos:DocumentoMinimo[]=[], vistos=new Set<string>();
+ let escopo:Pick<Vinculo,"empresa"|"papel">|undefined;
+ for(const row of rows){
+  if(!exact(row,["vinculo","condominioAtivo","autorizacaoDocumento","recurso"])||row.condominioAtivo!==true)return null;
+  const v=row.vinculo,r=row.recurso,a=row.autorizacaoDocumento;
+  if(!vinculoValido(v,ctx)||v.condominio!==pedido.condominio||
+     !exact(r,["id","empresa","condominio","escopo","ativo"])||
+     !uuid(r.id)||r.empresa!==v.empresa||r.condominio!==v.condominio||
+     r.escopo!=="condominio"||r.ativo!==true||
+     !exact(a,["usuario","empresa","condominio","documento","ativo","podeConsultar"])||
+     a.usuario!==ctx.usuario||a.empresa!==v.empresa||a.condominio!==v.condominio||
+     a.documento!==r.id||a.ativo!==true||a.podeConsultar!==true)return null;
+  if(escopo&&(escopo.empresa!==v.empresa||escopo.papel!==v.papel))return null;
+  escopo={empresa:v.empresa,papel:v.papel};
+  const id=r.id.toLowerCase();
+  if(vistos.has(id))return null;
+  vistos.add(id);
+  documentos.push({id});
+ }
+ return documentos;
+}
+export function criarConsultaDocumentos(deps:ConsultaBaseDeps<"listar_documentos"> & {
+ // Porta deve confirmar autorização específica e escopo geral de cada
+ // documento sob RLS, na mesma operação da revalidação de sessão/vínculo.
+ // Não retorna título, URL, conteúdo, pessoa, unidade ou observações.
+ consultar(ctx:Contexto,condominio:string,limite:number):Promise<unknown>;
+}){
+ const acao="listar_documentos";
+ return criarFronteira<typeof acao,PedidoUnidades,DocumentoMinimo>(deps,{
+  acao,
+  validar(b){
+   if(!record(b)||b.acao!==acao||!Object.hasOwn(b,"acao")||
+      !Object.hasOwn(b,"condominio_id")||!uuid(b.condominio_id)||
+      Object.keys(b).some(k=>k!=="acao"&&k!=="condominio_id"&&k!=="limite"))return null;
+   const limite=lerLimite(b);
+   return limite===null?null:{limite,condominio:b.condominio_id.toLowerCase()};
+  },
+  executar:async(ctx,pedido)=>projetarDocumentos(await deps.consultar(ctx,pedido.condominio,pedido.limite),ctx,pedido),
+  resposta:documentos=>({documentos})
  });
 }
