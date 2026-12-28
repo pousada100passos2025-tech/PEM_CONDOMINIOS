@@ -18,6 +18,8 @@ type Resultado = "consultado"|"invalido"|"limite"|"indisponivel";
 type Acao = "listar_condominios"|"listar_unidades"|"listar_ocorrencias"|"listar_reservas_pendentes"|"listar_documentos";
 type Auditoria<A extends Acao> = {usuario:string;acao:A;resultado:Resultado;quantidade:number};
 type ConsultaBaseDeps<A extends Acao> = {
+  // Prazo por etapa somente de configuração confiável do servidor.
+  prazoEtapaMs?:number;
   verificar(token:string):Promise<unknown>;
   limitar(usuario:string):Promise<unknown>;
   auditar(evento:Auditoria<A>):Promise<unknown>;
@@ -70,23 +72,40 @@ const response=(status:number,body:unknown)=>new Response(JSON.stringify(body),{
 const unavailable=()=>response(503,{erro:"indisponivel"});
 const MAX_BODY=1024;
 const MAX_ROWS=20;
-async function bodyJson(req:Request):Promise<{ok:true;value:unknown}|{ok:false;status:number}>{
+const PRAZO_PADRAO_MS=4000;
+const PRAZO_ESGOTADO=Symbol("prazo_esgotado");
+// Limita espera local, não cancela SQL/Auth/RPC subjacentes. O adaptador
+// real deve impor cancelamento e deadlines próprios; não reutilizar para escrita.
+async function comPrazo<T>(executar:()=>Promise<T>,ms:number):Promise<T>{
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ try{
+  return await Promise.race([
+   Promise.resolve().then(executar),
+   new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(PRAZO_ESGOTADO),ms)})
+  ]);
+ }finally{clearTimeout(timer)}
+}
+async function bodyJson(req:Request,prazo:number):Promise<{ok:true;value:unknown}|{ok:false;status:number}>{
  const length=Number(req.headers.get("content-length")||0);
  if(Number.isFinite(length)&&length>MAX_BODY)return {ok:false,status:413};
  if(!req.body)return {ok:false,status:422};
  const reader=req.body.getReader(), decoder=new TextDecoder("utf-8",{fatal:true});
  let size=0,text="";
+ // Cancelar é melhor esforço: a fonte pode não resolver sua promessa.
+ const cancelar=()=>{void reader.cancel().catch(()=>{})};
  try{
-  while(true){
-   const {done,value}=await reader.read();
-   if(done)break;
-   size+=value.byteLength;
-   if(size>MAX_BODY){await reader.cancel().catch(()=>{});return {ok:false,status:413}}
-   text+=decoder.decode(value,{stream:true});
-  }
-  text+=decoder.decode();
-  return {ok:true,value:JSON.parse(text)};
- }catch{return {ok:false,status:422}}
+  return await comPrazo(async()=>{
+   while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    size+=value.byteLength;
+    if(size>MAX_BODY){cancelar();return {ok:false,status:413} as const}
+    text+=decoder.decode(value,{stream:true});
+   }
+   text+=decoder.decode();
+   return {ok:true,value:JSON.parse(text)} as const;
+  },prazo);
+ }catch(e){cancelar();return {ok:false,status:e===PRAZO_ESGOTADO?408:422}}
  finally{reader.releaseLock()}
 }
 const safeName=(v:unknown):v is string=>typeof v==="string"&&v===v.trim()&&v.length>0&&v.length<=120&&!/[<>\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(v);
@@ -121,6 +140,8 @@ type Fronteira<A extends Acao,P extends PedidoBase,R>={
  resposta(rows:R[]):unknown;
 };
 function criarFronteira<A extends Acao,P extends PedidoBase,R>(deps:ConsultaBaseDeps<A>,spec:Fronteira<A,P,R>){
+ const prazo=deps.prazoEtapaMs===undefined?PRAZO_PADRAO_MS:deps.prazoEtapaMs;
+ if(!Number.isSafeInteger(prazo)||prazo<1||prazo>5000)throw new TypeError("Prazo de consulta inválido");
  return async(req:Request):Promise<Response>=>{
   if(req.method!=="POST")return response(405,{erro:"metodo_invalido"});
   if(req.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return response(415,{erro:"tipo_invalido"});
@@ -129,24 +150,24 @@ function criarFronteira<A extends Acao,P extends PedidoBase,R>(deps:ConsultaBase
   if(!bearer(token))return response(401,{erro:"sessao_invalida"});
   let ctx:Contexto;
   try{
-   const verified=await deps.verificar(token);
+   const verified=await comPrazo(()=>deps.verificar(token),prazo);
    if(!context(verified))return response(401,{erro:"sessao_invalida"});
    ctx=Object.freeze({usuario:verified.usuario,sessao:verified.sessao});
   }catch{return unavailable()}
   const concluir=async(status:number,body:unknown,resultado:Resultado,quantidade=0)=>{
    try{
-    if(await deps.auditar({usuario:ctx.usuario,acao:spec.acao,resultado,quantidade})!==true)return unavailable();
+    if(await comPrazo(()=>deps.auditar({usuario:ctx.usuario,acao:spec.acao,resultado,quantidade}),prazo)!==true)return unavailable();
     return response(status,body);
    }catch{return unavailable()}
   };
   try{
-   const allowed=await deps.limitar(ctx.usuario);
+   const allowed=await comPrazo(()=>deps.limitar(ctx.usuario),prazo);
    if(allowed!==true)return allowed===false?concluir(429,{erro:"limite_atingido"},"limite"):concluir(503,{erro:"indisponivel"},"indisponivel");
-   const result=await bodyJson(req);
-   if(!result.ok)return concluir(result.status,{erro:result.status===413?"corpo_grande":"invalido"},"invalido");
+   const result=await bodyJson(req,prazo);
+   if(!result.ok)return concluir(result.status,{erro:result.status===413?"corpo_grande":result.status===408?"prazo_corpo":"invalido"},"invalido");
    const pedido=spec.validar(result.value);
    if(!pedido)return concluir(422,{erro:"invalido"},"invalido");
-   const rows=await spec.executar(ctx,pedido);
+   const rows=await comPrazo(()=>spec.executar(ctx,pedido),prazo);
    if(!rows)return concluir(503,{erro:"indisponivel"},"indisponivel");
    return concluir(200,spec.resposta(rows),"consultado",rows.length);
   }catch{return concluir(503,{erro:"indisponivel"},"indisponivel")}
