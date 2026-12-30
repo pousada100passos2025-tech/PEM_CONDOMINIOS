@@ -96,3 +96,25 @@ it("falha de auditoria reverte a proposta inteira",async()=>{
   expect((await sql(`select id from ${schema}.propostas_ocorrencia where requisicao=$1`,[id(809)])).rows).toEqual([]);
  }finally{await db.exec(`alter table ${schema}.auditoria_proposta drop constraint falha_fixture`);}
 });
+
+it("gateway usa a autoridade SQL da fixture e nunca cria ocorrência",async()=>{
+ const {criarGatewayPropostaOcorrencia}=await import("../../server/ia/gatewayPropostaOcorrencia");
+ const gateway=criarGatewayPropostaOcorrencia({
+  verificar:async token=>token==="a.b.c"?{usuario:sindico,sessao}:null,
+  limitar:async()=>true,
+  propor:async(ctx,c,r,d)=>asRole(model,ctx.usuario,async tx=>{
+   await tx.query("select set_config('condo_ocorr.sessao',$1,true)",[ctx.sessao]);
+   return (await tx.query<{r:unknown}>(`select ${schema}.propor_ocorrencia($1,$2,$3::jsonb) as r`,[c,r,JSON.stringify(d)])).rows[0].r;
+  })
+ });
+ const args={condominio_id:A,...dados}, key=id(910);
+ const receipt=await gateway("a.b.c",key,args);
+ expect(receipt).toMatchObject({status:"pendente_revisao"});
+ expect(await gateway("a.b.c",key,args)).toEqual(receipt);
+ expect(await gateway("a.b.c",key,{...args,titulo:"Outro"})).toEqual({status:"conflito"});
+ expect(await gateway("a.b.c",id(911),{...args,condominio_id:C})).toEqual({status:"nao_autorizada"});
+ await sql(`update ${schema}.sessoes set ativa=false where usuario=$1`,[sindico]);
+ try{expect(await gateway("a.b.c",id(912),args)).toEqual({status:"nao_autorizada"});}
+ finally{await sql(`update ${schema}.sessoes set ativa=true where usuario=$1`,[sindico]);}
+ expect((await sql(`select count(*)::int as n from ${schema}.ocorrencias`)).rows).toEqual([{n:0}]);
+});
