@@ -1,0 +1,8 @@
+# Grill-me — proposta de ocorrência geral (candidato)
+- Fonte de domínio: src/main.jsx usa formulário de chamados com condomínio, unidade opcional, título, descrição, categoria, prioridade e status inicial aberto. A UI não prova a política de escrita real.
+- Ator candidato: síndico/administradora com vínculo ativo e permissão específica comprovada para propor; revisor humano do mesmo titular precisa de permissão distinta e sessão ativa. Não autorizar apenas pelo papel/consulta. Funcionário/morador/prestador bloqueados no piloto.
+- Escopo conservador: somente proposta de criação de ocorrência geral, sem unidade/pessoa, categoria geral e prioridade normal; nenhum status ou ação de aprovação enviado pelo modelo. A escolha não estabelece permissão comercial ou regra de produção.
+- Dados: título e descrição sintéticos, texto simples limitado, nunca consultar moradores ou anexos; auditoria sem conteúdo, modelo recebe só ID/estado. Texto livre não garante ausência de PII; antes de uso real definir política de privacidade e revisão humana.
+- Estados: somente pendente_revisao e expirada (prazo piloto 10 min); revisão humana visualiza proposta, não confirma nem executa. Sem escrita em chamados, envio de mensagens, pagamento ou liberação de acesso.
+- Idempotência: UUID de requisição por ator, conteúdo/condomínio iguais retornam mesma proposta, divergência conflito. Auditoria atômica única por tipo de ação. Revalidação de vínculo, sessão e permissão na operação.
+- Aceite: propostas/revisão com roles isoladas e RLS da fixture, recusas de outros tenants/condomínios/atores, revogações, campos indevidos, sem DML em chamados, rollback de auditoria. Regras reais de criação/edição, papéis e quem aprova ficam pendentes do schema e de confirmação de Alê.

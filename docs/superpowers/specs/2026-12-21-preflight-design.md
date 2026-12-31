@@ -1,0 +1,3 @@
+# Especificação — pré-homologação de metadados
+
+A ferramenta offline recebe inventário normalizado obtido por consulta de catálogos de um banco ativo do Condomínios. Os nomes são referências já existentes no frontend, não pressupostos de que o banco possua tais tabelas. O coletor SQL é somente leitura e não acessa linhas de negócio. A avaliação distingue bloqueios objetivos de revisões obrigatórias; nunca emite autorização de deploy, nunca valida proteção efetiva apenas pela presença de RLS. Dados incompletos ou ambíguos falham fechados. Projeto de Eventos incompatível deve bloquear antes de avaliar o inventário. Saídas são códigos e nomes de objetos esperados, sem dados pessoais. Nenhum endpoint público.

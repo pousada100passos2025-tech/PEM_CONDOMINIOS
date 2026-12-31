@@ -20,6 +20,7 @@
     "lucide-react": "latest"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "vitest": "^3.2.4"
   }
 }

@@ -8,9 +8,13 @@ describe("dashboard premium regression", () => {
   it("keeps the pre-patch dashboard quick actions wired to core condominium modules", () => {
     const main = readFileSync(resolve(root, "src/main.jsx"), "utf8");
 
-    expect(main).toContain("select('condominios')");
-    expect(main).toContain("select('moradores')");
-    expect(main).toContain("select('reservas')");
+    expect(main).toContain("const openFlow=id=>{setQuickAction(id);setActive(id);setMenuOpen(false)}");
+    expect(main).toContain("openFlow('condominios')");
+    expect(main).toContain("openFlow('moradores')");
+    expect(main).toContain("openFlow('reservas')");
+    expect(main).toContain("initialOpen={quickAction==='condominios'}");
+    expect(main).toContain("initialOpen={quickAction==='moradores'}");
+    expect(main).toContain("initialOpen={quickAction===active}");
     expect(main).toContain("id:'financeiro'");
     expect(main).toContain("id:'ocorrencias'");
   });
