@@ -85,7 +85,7 @@ async function comPrazo<T>(executar:()=>Promise<T>,ms:number):Promise<T>{
   ]);
  }finally{clearTimeout(timer)}
 }
-async function bodyJson(req:Request,prazo:number):Promise<{ok:true;value:unknown}|{ok:false;status:number}>{
+export async function bodyJson(req:Request,prazo:number):Promise<{ok:true;value:unknown}|{ok:false;status:number}>{
  const length=Number(req.headers.get("content-length")||0);
  if(Number.isFinite(length)&&length>MAX_BODY)return {ok:false,status:413};
  if(!req.body)return {ok:false,status:422};

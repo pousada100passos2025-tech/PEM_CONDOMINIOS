@@ -118,3 +118,26 @@ it("gateway usa a autoridade SQL da fixture e nunca cria ocorrência",async()=>{
  finally{await sql(`update ${schema}.sessoes set ativa=true where usuario=$1`,[sindico]);}
  expect((await sql(`select count(*)::int as n from ${schema}.ocorrencias`)).rows).toEqual([{n:0}]);
 });
+
+it("revisão HTTP usa exclusivamente role humana, revalida autorização e não executa",async()=>{
+ const {criarGatewayRevisaoOcorrencia}=await import("../../server/ia/gatewayRevisaoOcorrencia");
+ const origem="https://condo.example.test";
+ const p=await propor(sindico,A,id(940));
+ const run=criarGatewayRevisaoOcorrencia({
+  origem,verificar:async token=>token==="a.b.c"?{usuario:sindico,sessao}:token==="d.e.f"?{usuario:outro,sessao}:null,
+  limitar:async()=>true,
+  revisar:async(ctx,proposal)=>asRole(human,ctx.usuario,async tx=>{
+   await tx.query("select set_config('condo_ocorr.sessao',$1,true)",[ctx.sessao]);
+   return (await tx.query<{r:unknown}>(`select ${schema}.revisar_ocorrencia($1) as r`,[proposal])).rows[0].r;
+  })
+ });
+ const req=(token="a.b.c",condo=A,proposal=p.proposta_id)=>new Request(origem+"/revisao",{method:"POST",headers:{origin:origem,"sec-fetch-site":"same-origin",authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify({proposta_id:proposal,condominio_id:condo})});
+ expect(await (await run(req())).json()).toEqual({...p,condominio_id:A,...dados,categoria:"geral",prioridade:"normal"});
+ for(const r of [req("d.e.f",C),req("a.b.c",A,id(941)),req("a.b.c",C)])expect((await run(r)).status).toBe(404);
+ expect((await run(req())).status).toBe(200);
+ await sql(`update ${schema}.permissoes_proposta set pode_revisar=false where usuario=$1 and condominio=$2`,[sindico,A]);
+ try{expect((await run(req())).status).toBe(404);}
+ finally{await sql(`update ${schema}.permissoes_proposta set pode_revisar=true where usuario=$1 and condominio=$2`,[sindico,A]);}
+ expect((await sql(`select acao from ${schema}.auditoria_proposta where proposta=$1 order by acao`,[p.proposta_id])).rows).toEqual([{acao:"proposta_criada"},{acao:"proposta_revisada"}]);
+ expect((await sql(`select count(*)::int as n from ${schema}.ocorrencias`)).rows).toEqual([{n:0}]);
+});
